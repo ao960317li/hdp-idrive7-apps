@@ -40,40 +40,52 @@ function get(name, size, text) {
     return best;
 }
 
+/*
+ * GPU pieces of a tall atlas. The renderer keeps every app's atlases in one shared texture of two
+ * 1024 x 4096 columns, first come first served, until it restarts. The Korean atlas (1024 x 2976)
+ * needs one stretch of 2976 rows; once the English atlases of the apps running before it (HUD,
+ * cluster, numbers) took more than 1120 rows of each column, it no longer fitted and every app's
+ * Hangul was blank ("glyph atlas texture full") while Latin text still showed. Pieces of at most
+ * PIECE_H rows fit in the gaps. Each piece is its own atlas (its own id, the same for every app
+ * with this font file); the software path and measuring keep the whole atlas.
+ */
+const PIECE_H = 512;
+
+function pieces(f) {
+    if (f._pieces !== undefined) return f._pieces;
+    const height = Number.isInteger(f.gpuPageHeight) && f.gpuPageHeight > 0 ? f.gpuPageHeight : PIECE_H;
+    if (!(f.atlasH > height)) return (f._pieces = null);
+    if (!f.alpha) f.alpha = zlib.inflateSync(Buffer.from(f._alpha, 'base64'));
+    const drawn = Object.keys(f.glyphs).filter((k) => f.glyphs[k][2] && f.glyphs[k][3])
+        .sort((a, b) => f.glyphs[a][1] - f.glyphs[b][1]);
+    const list = [], of = Object.create(null);
+    let cur = null;
+    for (const k of drawn) {
+        const g = f.glyphs[k];
+        if (!cur || g[1] + g[3] > cur.y0 + height) { cur = { y0: g[1], y1: g[1] + g[3] }; list.push(cur); }
+        if (g[1] + g[3] > cur.y1) cur.y1 = g[1] + g[3];
+        of[k] = list.length - 1;
+    }
+    f._pieceOf = of;
+    f._pieces = list.map((p, i) => ({
+        size: f.size, ascent: f.ascent, descent: f.descent, atlasW: f.atlasW, atlasH: p.y1 - p.y0,
+        glyphs: f.glyphs, alpha: f.alpha.subarray(p.y0 * f.atlasW, p.y1 * f.atlasW), family: f.family,
+        // the index before other characters: atlasId() sets the lowest bit, so keys ending in .0 / .1 met
+        cacheKey: (f.cacheKey || '') + '/piece' + i + 'of' + list.length + 'x' + height, y0: p.y0,
+    }));
+    return f._pieces;
+}
+
+/** The piece of f's atlas with glyph cp (f itself when f is short enough); its rows start at .y0. */
+function piece(f, cp) {
+    const p = pieces(f);
+    if (!p) return f;
+    const i = f._pieceOf[cp];
+    return i === undefined ? f : p[i];
+}
+
 /** Whether a family's atlas is there (get() falls back to 'label' for one that isn't). */
 function has(name) { return !!family(name); }
-
-/** A glyph's GPU page. The source font stays whole for measuring and software drawing. */
-function gpuPage(f, glyph) {
-    const height = f.gpuPageHeight;
-    if (!Number.isInteger(height) || height <= 0 || f.atlasH <= height) return f;
-    if (!f.gpuPages) {
-        // A cut may pass between glyph rows, never through a glyph's pixels.
-        const cuts = new Array(f.atlasH + 1).fill(true);
-        Object.keys(f.glyphs).forEach((key) => {
-            const g = f.glyphs[key];
-            if (g[2]) for (let y = g[1] + 1; y < g[1] + g[3]; y++) cuts[y] = false;
-        });
-        f.gpuPages = [];
-        let top = 0;
-        while (top < f.atlasH) {
-            let bottom = Math.min(top + height, f.atlasH);
-            while (bottom > top && !cuts[bottom]) bottom--;
-            // An unusually tall glyph needs a taller page to keep it intact.
-            if (bottom === top) {
-                bottom = Math.min(top + height, f.atlasH);
-                while (bottom < f.atlasH && !cuts[bottom]) bottom++;
-            }
-            f.gpuPages.push({
-                size: f.size, family: f.family, atlasW: f.atlasW, atlasH: bottom - top,
-                alpha: f.alpha.slice(top * f.atlasW, bottom * f.atlasW), sourceY: top,
-                cacheKey: f.cacheKey + '/gpu-page-v1/' + top + '-' + bottom,
-            });
-            top = bottom;
-        }
-    }
-    return f.gpuPages.find((page) => glyph[1] >= page.sourceY && glyph[1] + glyph[3] <= page.sourceY + page.atlasH);
-}
 
 function measure(f, s) {
     let w = 0;
@@ -81,4 +93,4 @@ function measure(f, s) {
     return w;
 }
 
-module.exports = { get, has, gpuPage, measure };
+module.exports = { get, has, measure, piece, PIECE_H };

@@ -79,11 +79,11 @@ assert.strictEqual(diagnosticFont.gpuPageHeight, 256);
 const pageSamples = new Map();
 for (const [code, glyph] of Object.entries(diagnosticFont.glyphs)) {
     if (!glyph[2] || !glyph[3]) continue;
-    const page = fonts.gpuPage(diagnosticFont, glyph);
+    const page = fonts.piece(diagnosticFont, Number(code));
     assert(page && page.atlasH <= 256, 'A whole diagnostic glyph must fit its GPU page');
-    assert(glyph[1] >= page.sourceY && glyph[1] + glyph[3] <= page.sourceY + page.atlasH);
+    assert(glyph[1] >= page.y0 && glyph[1] + glyph[3] <= page.y0 + page.atlasH);
     assert(page.alpha.equals(diagnosticFont.alpha.slice(
-        page.sourceY * page.atlasW, (page.sourceY + page.atlasH) * page.atlasW)));
+        page.y0 * page.atlasW, (page.y0 + page.atlasH) * page.atlasW)));
     if (!pageSamples.has(page)) pageSamples.set(page, String.fromCodePoint(Number(code)));
 }
 const shelves = [2919, 3106]; // Captured after opening thirteen previously shipped apps.
@@ -99,8 +99,8 @@ function checkUploadOrders(remaining, occupied) {
 checkUploadOrders([...pageSamples.keys()], shelves);
 const sample = '故障检测 ' + [...pageSamples.values()].join('') + ' ACC 0x23F';
 function recordedText(paged) {
-    const saved = diagnosticFont.gpuPageHeight;
-    diagnosticFont.gpuPageHeight = paged ? saved : 0;
+    const piece = fonts.piece;
+    if (!paged) fonts.piece = (font) => font;
     try {
         const recording = new Recorder(900, 180);
         ['left', 'center', 'right'].forEach((align, row) => {
@@ -109,7 +109,7 @@ function recordedText(paged) {
         });
         return recording;
     } finally {
-        diagnosticFont.gpuPageHeight = saved;
+        fonts.piece = piece;
     }
 }
 const pagedText = recordedText(true);

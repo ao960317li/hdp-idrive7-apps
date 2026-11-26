@@ -8,6 +8,12 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 LOCALES = ROOT / 'kit/runtime/locales'
 
 
+def normalize_language(language):
+    """Accept regional Spanish CLI tags while keeping one catalog/package identity."""
+    tag = language.lower().replace('_', '-')
+    return 'es' if tag in ('es', 'es-es') else language
+
+
 def credit(language):
     """A translation's credit (corner, settings rows, entry comment), shipped only in that language's
     builds: kit/localization/credit.<language>.json. None when the language has no credit file."""
@@ -45,11 +51,14 @@ def package_version(version, language):
 
 
 def localize_spec(spec, language, manifest_version=False):
+    language = normalize_language(language)
     words = load_locale(language)
     s = copy.deepcopy(spec)
     if not manifest_version:
         s['version'] = package_version(s['version'], language)
     s['title'] = text(s['title'], words)
+    if language == 'zh-CN' and isinstance(s.get('startWidget'), dict) and 'name' in s['startWidget']:
+        s['startWidget']['name'] = text(s['startWidget']['name'], words)
     for screen in s.get('screens', []):
         if 'title' in screen:
             screen['title'] = text(screen['title'], words)

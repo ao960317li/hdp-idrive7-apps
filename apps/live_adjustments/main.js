@@ -29,6 +29,7 @@ const { Controller, REFRESH_KEYS } = require('./controller');
 const { TuneControl } = require('./tune');
 const { XDriveControl } = require('./xdrive');
 const { XDriveLive } = require('./xdrive_live');
+const { rescan, EVERY_MS: RESCAN_MS } = require('./rescan');
 const Car = require('./kit/car');
 const { AutoFlap } = require('./auto');
 const { PinLock } = require('./pin');
@@ -78,9 +79,23 @@ mgu.run({
 
         // the four mode presses, each kicks a repaint (used by both the HMI bar and
         // the on-canvas buttons the kit draws when the app owns the screen)
-        const press = (mode) => () => { const p = auto.press(mode); repaint(); return p.then(repaint).catch((e) => log.error('action', e)); };
+        // Stop all (kit/panic.js) from any app: the flap handed back to the DME (the OEM press, as the button), and no
+        // flap, tune or xDrive request goes out until it ends (the tune and xDrive have no hand-back of their own)
+        let panicked = false;
+        const setMode = controller.setMode.bind(controller);
+        controller.setMode = (mode) => (panicked && mode !== 'OEM' ? Promise.resolve(controller.state) : setMode(mode));
+        if (ctx.onPanic) {
+            ctx.onPanic((on) => {
+                panicked = on;
+                if (on && (controller.state.requested !== 'OEM' || ['OPEN', 'CLOSED'].indexOf(controller.state.confirmed) >= 0)) {
+                    setMode('OEM').then(repaint).catch((e) => log.error('stop all', e));
+                }
+                repaint();
+            });
+        }
+        const press = (mode) => () => { if (panicked && mode !== 'OEM') return null; const p = auto.press(mode); repaint(); return p.then(repaint).catch((e) => log.error('action', e)); };
         // a tune action: repaint at once (shows "Sending…"), then again with the DME's answer
-        const tuneAct = (fn) => () => { const p = fn(); repaint(); return p.then(repaint).catch((e) => log.error('tune', e)); };
+        const tuneAct = (fn) => () => { if (panicked) return null; const p = fn(); repaint(); return p.then(repaint).catch((e) => log.error('tune', e)); };
         const acts = {
             oem: press('OEM'), open: press('OPEN'), close: press('CLOSED'), drive: press('DRIVE'),
             map: (n) => tuneAct(() => tune.setMap(n)),
@@ -166,6 +181,8 @@ mgu.run({
         // (the car came up: the DME starts on its own strategy, so what is wanted - Drive mode's - goes again)
         if (controller.link) controller.link.onAvailable((on) => controller.refresh().then(() => tune.refresh())
             .then(() => xdrive.refresh()).then(() => (on ? auto.linkUp() : null)).then(repaint).catch((e) => log.error('link', e)));
+        // the engine unit (armed) or the DSC (xDrive on) not found at start-up: looked for again, ignition on (rescan.js)
+        setInterval(rescan({ car, dmeLost: lost, xdrive, controller, log, repaint }), RESCAN_MS);
         await render();
         log.info('exhaust_control ready (source=' + controller.source + ', adapter=' + controller.adapter.name + ')');
     },
