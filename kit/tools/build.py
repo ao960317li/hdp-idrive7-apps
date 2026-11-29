@@ -428,6 +428,11 @@ def fit_to_unit(manifest, spec, catalog=None):
         instance_ids = None
     signals = spec.get('signals', {})
     reason = {i: f.get('_optional') for i, f in signals.items() if isinstance(f, dict) and f.get('_optional')}
+    interfaces = list(signals)
+    if CLOCK_IFACE not in signals:
+        # manifest_for adds the car clock even when the app has no KombiIF signals.
+        interfaces.append(CLOCK_IFACE)
+        reason[CLOCK_IFACE] = "the car's time zone"
     proxies = manifest['proxies']
     missing = {}
 
@@ -436,7 +441,7 @@ def fit_to_unit(manifest, spec, catalog=None):
             return set(x)
         return {e.get('name') for e in (x or []) if isinstance(e, dict)}
 
-    for iface in list(signals):
+    for iface in interfaces:
         entry = proxies.get(iface)
         if entry is None:
             continue
