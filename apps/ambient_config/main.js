@@ -173,7 +173,7 @@ async function background(bg) {
         if (key === 'nightDim' || key === 'dayOff') control.night(null);
         if (key === 'decorWith') { S.setDecor(settings.get('decorWith')); lights.redraw(); }
         if (key === 'follow') control.apply();
-        if (key === 'turnGlow' || key === 'doorRed' || key === 'hazardRed' || key === 'drive' || key === 'blinkBoth') control.signals();
+        if (key === 'turnGlow' || key === 'doorRed' || key === 'hazardRed' || key === 'drive' || key === 'blinkBoth' || key === 'footwellDoor' || key === 'footwellCar') control.signals();
         if (key === 'doorCar') control.carDoorSetting();
     });
     const others = new Others({ log }).start();
@@ -217,23 +217,24 @@ async function background(bg) {
     findStrobe();
     // the flasher lever (lever.js): three quick pulls while parked (also while driving with strobeLeverDriving, for
     // private property) start the strobe as the Strobe page has it, while its Lever start is on (off until switched on),
-    // and three more while it flashes stop it; the light status read only from then on, 10 times a second (a quick pull
+    // and the lever held while it flashes stops it; the light status read only from then on, 10 times a second (a quick pull
     // is shorter than a slower read)
     const lever = new Lever();
-    let leverWatch = null;
+    let leverWatch = null, leverRun = false;
     const watchLever = () => {
         if (leverWatch || settings.get('strobeLever') !== true) return;
         leverWatch = Promise.resolve(signals.watch('de.bmw.infotainment.vehicle.Vehicle2', '1', {
             statusLightStatus: (v) => {
-                const t = Date.now();
-                if (!lever.beam(beamOf(v && v.statusMainBeam_headlightFlasher), t)) return;
-                // three pulls while the strobe flashes stop it (however it was started; stopping needs no checks)
-                if (strobe.running === 'strobe') {
-                    lever.cool(t);
-                    log.info('strobe: stopped with the flasher lever');
-                    strobe.stop();
+                const t = Date.now(), on = beamOf(v && v.statusMainBeam_headlightFlasher);
+                // while the lights flash the signal follows them: the lever held stops it (however it was started;
+                // stopping needs no checks), and their flashes are no pulls, then or just after
+                if (strobe.running) {
+                    leverRun = true;
+                    if (lever.flashing(on, t)) { log.info('strobe: stopped with the flasher lever held'); strobe.stop(); }
                     return;
                 }
+                if (leverRun) { leverRun = false; lever.flashEnd(t); }
+                if (!lever.beam(on, t)) return;
                 // (while driving only with its setting, for private property)
                 const parkedOk = parked.moving() === false || settings.get('strobeLeverDriving') === true;
                 if (settings.get('strobeLever') !== true || !strobe.kind || strobe.running || gate('strobe') !== null || !parkedOk) return;
@@ -522,7 +523,7 @@ mgu.run({
                 cv.text(label + (!ok && why ? ' · ' + why : ''), 70, y, 20, ok ? t.text : t.dim);
             });
             cv.text('Only for use on private property.', 44, 222, 20, t.warn, { font: 'bold' });
-            // three quick pulls of the flasher lever while parked start it, three more stop it (lever.js), only while this is on
+            // three quick pulls of the flasher lever while parked start it, the lever held stops it (lever.js), only while this is on
             const lever = settings.get('strobeLever') === true;
             G.button(cv, t, 520, 190, 220, 42, lever ? 'Lever start: On' : 'Lever start: Off', () => { settings.set('strobeLever', !lever); return redraw(); },
                 { primary: lever, key: 'strobe-lever', busy: !strobe });
@@ -631,6 +632,8 @@ mgu.run({
                 toggle: (b, fn) => { Presets.toggle(p, b, fn); savePresets(); return redraw(); },
                 play: () => { strobe.play(p.beats, { beatMs: p.beatMs, loops: 10 }).catch((e) => log.warn('sequence: ' + e)); return redraw(); },
                 stop: () => { strobe.stop(); return redraw(); },
+                effectName: (Presets.EFFECTS.find((e) => e[1] === p.name) || [])[1],
+                effect: () => { const E = Presets.EFFECTS, k = E.findIndex((e) => e[1] === p.name); Presets.fill(p, E[(k + 1) % E.length][0]); savePresets(); return redraw(); },
                 beatLen: () => { const v = [200, 250, 300, 400, 500]; p.beatMs = v[(v.indexOf(p.beatMs) + 1) % v.length]; savePresets(); return redraw(); },
             });
         }

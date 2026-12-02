@@ -74,29 +74,29 @@ with tempfile.TemporaryDirectory() as d:
        'a missing required interface is left for the Store / installer')
     ok(json.dumps({k: p[k] for k in build.PLATFORM_PROXIES}) == platform, 'the platform\'s own proxies stay as they are')
 
-    clock, field = build.CLOCK_IFACE, build.CLOCK_FIELD
-    clock_spec = {'id': 'clock'}
-    m = build.manifest_for(clock_spec)
-    missing = build.fit_to_unit(m, clock_spec, cat)
-    ok(clock not in m['proxies'] and missing.get(clock) == "the car's time zone",
-       'the generated clock proxy is optional')
+    generated = ((build.CLOCK_IFACE, build.CLOCK_FIELD, "the car's time zone"),
+                 (build.CCU_IFACE, build.CCU_FIELD, "controller input without the gate"))
+    base_spec = {'id': 'generated-proxies'}
+    for iface, field, purpose in generated:
+        m = build.manifest_for(base_spec)
+        missing = build.fit_to_unit(m, base_spec, cat)
+        ok(iface not in m['proxies'] and missing.get(iface) == purpose, 'the generated proxy is optional: ' + iface)
 
-    catalog['interfaces'][clock] = {'fields': {}}
-    catalog['instanceIDs'][clock] = {'1': 1}
-    with open(cat, 'w') as f:
-        json.dump(catalog, f)
-    m = build.manifest_for(clock_spec)
-    missing = build.fit_to_unit(m, clock_spec, cat)
-    ok(clock not in m['proxies'] and missing.get(f'{clock}: {field}') == "the car's time zone",
-       'an existing KombiIF without the clock field does not keep the generated proxy')
+        catalog['interfaces'][iface] = {'fields': {}}
+        catalog['instanceIDs'][iface] = {'1': 1}
+        with open(cat, 'w') as f:
+            json.dump(catalog, f)
+        m = build.manifest_for(base_spec)
+        missing = build.fit_to_unit(m, base_spec, cat)
+        ok(iface not in m['proxies'] and missing.get(f'{iface}: {field}') == purpose,
+           'the generated proxy is removed when its field is missing: ' + field)
 
-    catalog['interfaces'][clock]['fields'][field] = {'getter': {}, 'notifier': {}}
-    with open(cat, 'w') as f:
-        json.dump(catalog, f)
-    m = build.manifest_for(clock_spec)
-    missing = build.fit_to_unit(m, clock_spec, cat)
-    ok(not missing and m['proxies'][clock]['attributes'] == {field: 'rs'},
-       'the generated clock proxy keeps its supported field')
+        catalog['interfaces'][iface]['fields'][field] = {'getter': {}, 'notifier': {}}
+        with open(cat, 'w') as f:
+            json.dump(catalog, f)
+        m = build.manifest_for(base_spec)
+        build.fit_to_unit(m, base_spec, cat)
+        ok(m['proxies'][iface]['attributes'] == {field: 'rs'}, 'the generated proxy keeps its supported field: ' + field)
 
     m2 = build.manifest_for(json.loads(json.dumps(spec)))
     before = json.dumps(m2)

@@ -19,7 +19,7 @@ const { Display } = require('../runtime/display');
 const { RenderClient } = require('../runtime/renderd');
 const themes = require('../runtime/themes');
 
-const FRAME = 7, READY = 101, TICK = 102, TOUCH = 105, X_READY = 0x4d520101, X_STATE = 0x4d520102, X_CCU = 0x4d520103;
+const FRAME = 7, CLAIM = 9, READY = 101, TICK = 102, TOUCH = 105, X_READY = 0x4d520101, X_STATE = 0x4d520102, X_CCU = 0x4d520103;
 const uncaught = [];
 process.on('uncaughtException', (e) => uncaught.push(e));     // (else node exits, as mgu.js does on the car)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -37,14 +37,16 @@ async function waitFor(fn, ms) {
 // the renderer's side: the app's FRAMEs (time of each, a TICK back for each), READY on connect (onConn)
 let onConn = null;
 const server = net.createServer((s) => {
-    const c = { s, frames: [], buf: Buffer.alloc(0), send: (t, p) => s.write(msg(t, p)) };
+    const c = { s, frames: [], claims: [], buf: Buffer.alloc(0), send: (t, p) => s.write(msg(t, p)) };
     s.on('data', (d) => {
         c.buf = Buffer.concat([c.buf, d]);
         while (c.buf.length >= 8) {
             const t = c.buf.readUInt32LE(0), n = c.buf.readUInt32LE(4);
             if (c.buf.length < 8 + n) break;
+            const body = c.buf.slice(8, 8 + n);
             c.buf = c.buf.slice(8 + n);
             if (t === FRAME) { c.frames.push(Date.now()); c.send(TICK, u32(c.frames.length, 0)); }
+            if (t === CLAIM) c.claims.push(body.readUInt32LE(0));
         }
     });
     s.on('error', () => {});
@@ -344,6 +346,64 @@ test('in front without the controller (another renderer held it at connect): con
         now.send(X_STATE, u32(1, 0, 1)); await sleep(200);
         assert.strictEqual(conns, 1, 'once');
         assert.strictEqual(t.d.ctlTries, 1, 'one try counted');
+    } finally { t.end(); }
+});
+
+test('an app that draws only on changes: its claims reach a new connection and a renderer that puts it in front, with no new frame', async () => {
+    const t = await setup();
+    try {
+        page(t.d, 10);
+        assert(await waitFor(() => t.c.claims.length && t.c.claims[t.c.claims.length - 1] > 0), 'the page claimed');
+        let now = null;
+        onConn = (c) => { now = c; c.send(X_READY, u32(1, 1, 7)); c.send(READY, u32(4, 1920, 720, 1)); };
+        t.d.gpu.info.controller = false; t.d.ctlTryT = 0;
+        t.c.send(X_STATE, u32(1, 0, 1));
+        assert(await waitFor(() => now && t.d.gpu.ready && t.d.gpu.info && t.d.gpu.info.controller, 3000), 'connected again');
+        assert(await waitFor(() => now.claims.length && now.claims[now.claims.length - 1] > 0, 1000),
+            'the new connection has the page\'s claims without a new frame (' + JSON.stringify(now.claims) + ')');
+    } finally { t.end(); }
+});
+
+test('no controller gate: the car\'s FrontCCU messages drive the screen, north and west left to the HMI', async () => {
+    const t = await setup();
+    try {
+        let fn = null, watched = 0;
+        t.d.frontCcu({ watch: (iface, inst, h) => { watched++; fn = h.statusRotaryEncoderState; return Promise.resolve({}); } });
+        const got = [], ccu = t.d._ccu.bind(t.d);
+        t.d._ccu = (v) => { got.push(v); ccu(v); };
+        t.d.gpu.info.controller = false; t.d.ctlTries = 3;
+        t.c.send(X_STATE, u32(1, 0, 1));
+        assert(await waitFor(() => fn, 1000), 'watched once in front without the controller');
+        fn({ frontRotaryEncoderOperation: 7, frontRotaryEncoderPushButton: 'DREHGEBER_KURZ_GEDRUECKT', frontRotaryEncoderDeflection: 'WEST_KURZ_GEDRUECKT' });
+        fn({ frontRotaryEncoderOperation: 8, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'SUED_KURZ_GEDRUECKT' });
+        assert.deepStrictEqual(got.map((v) => [v.frontRotaryEncoderOperation, v.frontRotaryEncoderPushButton, v.frontRotaryEncoderDeflection]), [[7, 1, 0], [8, 0, 7]]);
+        t.d.gpu.info.controller = true;
+        fn({ frontRotaryEncoderOperation: 9, frontRotaryEncoderPushButton: 0, frontRotaryEncoderDeflection: 0 });
+        assert.strictEqual(got.length, 2, 'not with the gate\'s controller');
+        t.c.send(X_STATE, u32(1, 0, 1)); await sleep(100);
+        assert.strictEqual(watched, 1, 'one watch');
+    } finally { t.end(); }
+});
+
+test('the gate\'s controller: the car\'s FrontCCU messages in between lose no knob step', async () => {
+    const t = await setup();
+    try {
+        let fn = null;
+        t.d.frontCcu({ watch: (iface, inst, h) => { fn = h.statusRotaryEncoderState; return Promise.resolve({}); } });
+        t.d.gpu.info.controller = false; t.d.ctlTries = 3;
+        t.c.send(X_STATE, u32(1, 0, 1));
+        assert(await waitFor(() => fn, 1000), 'watched');
+        t.d.gpu.info.controller = true;
+        const steps = [];
+        t.d._ring = () => [{ k: 'a' }, { k: 'b' }, { k: 'c' }, { k: 'd' }];
+        t.d._focus = (p) => { t.d.focusKey = p && p.k; steps.push(p && p.k); };
+        t.d._repaint = () => {};
+        t.d.focusKey = 'a';
+        for (const k of [10, 11, 12]) {
+            t.d._ccu({ frontRotaryEncoderOperation: k, frontRotaryEncoderPushButton: 0, frontRotaryEncoderDeflection: 0 });
+            fn({ frontRotaryEncoderOperation: k, frontRotaryEncoderPushButton: 'KEINE_BETAETIGUNG', frontRotaryEncoderDeflection: 'MITTELSTELLUNG' });
+        }
+        assert.deepStrictEqual(steps, ['b', 'c'], 'each step after the first moves the focus');
     } finally { t.end(); }
 });
 

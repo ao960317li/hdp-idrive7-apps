@@ -36,6 +36,8 @@ NATIVE = ['certmgr', 'codings', 'ecu', 'nare_logging', 'necemapaths', 'personali
 
 # The cluster's shown time, for the car's time zone (kit/runtime/carclock.js).
 CLOCK_IFACE, CLOCK_FIELD = 'de.bmw.infotainment.KombiIF', 'statusShowTimeDate'
+# the controller for every app, for a head unit whose HMI has no controller gate (kit/runtime/display.js frontCcu)
+CCU_IFACE, CCU_FIELD = 'de.bmw.infotainment.controlelements.FrontCCU', 'statusRotaryEncoderState'
 # Platform proxies every OAP app needs (same set BMW's apps declare).
 PLATFORM_PROXIES = {
     "de.bmw.infotainment.hmi.entrypoint.EntryPoint": "*",
@@ -395,6 +397,11 @@ def manifest_for(spec):
         proxies[CLOCK_IFACE] = {'instances': '1', 'attributes': {CLOCK_FIELD: 'rs'}}
     elif isinstance(k, dict):
         k.setdefault('attributes', {}).setdefault(CLOCK_FIELD, 'rs')
+    c = proxies.get(CCU_IFACE)
+    if c is None:
+        proxies[CCU_IFACE] = {'instances': '1', 'attributes': {CCU_FIELD: 'rs'}}
+    elif isinstance(c, dict):
+        c.setdefault('attributes', {}).setdefault(CCU_FIELD, 'rs')
     return {'proxies': proxies, 'services': PLATFORM_SERVICES}
 
 
@@ -429,10 +436,11 @@ def fit_to_unit(manifest, spec, catalog=None):
     signals = spec.get('signals', {})
     reason = {i: f.get('_optional') for i, f in signals.items() if isinstance(f, dict) and f.get('_optional')}
     interfaces = list(signals)
-    if CLOCK_IFACE not in signals:
-        # manifest_for adds the car clock even when the app has no KombiIF signals.
-        interfaces.append(CLOCK_IFACE)
-        reason[CLOCK_IFACE] = "the car's time zone"
+    # The proxies added by manifest_for are optional unless the app declares the interface itself.
+    for iface, purpose in ((CLOCK_IFACE, "the car's time zone"), (CCU_IFACE, "controller input without the gate")):
+        if iface not in signals:
+            interfaces.append(iface)
+            reason[iface] = purpose
     proxies = manifest['proxies']
     missing = {}
 
