@@ -81,6 +81,22 @@ function page(d, v) {
 const cases = [];
 const test = (name, fn) => cases.push([name, fn]);
 
+test('a saved HDP test mode falls back to software during startup and settings rollback', () => {
+    let renderer = 'gpu_test', onChange;
+    const settings = {
+        get: (key) => key === 'renderer' ? renderer : undefined,
+        set: (key, value) => { renderer = value; onChange(key); },
+        onChange: (fn) => { onChange = fn; },
+    };
+    const spec = { id: 'test', screens: [{ name: 'MAIN', kind: 'canvas' }] };
+    const d = new Display({ onVisible() {} }, { info() {} }, spec, settings, () => themes.theme());
+    assert.strictEqual(renderer, 'software');
+    assert(!d.gpu && !d.poll);
+    settings.set('renderer', 'gpu_test');
+    assert.strictEqual(renderer, 'software');
+    assert(!d.gpu && !d.poll);
+});
+
 test('unchanged frames: not sent again, but one a second (the renderer hides an app quiet for 3 s)', async () => {
     const t = await setup(), c = t.c;
     try {
