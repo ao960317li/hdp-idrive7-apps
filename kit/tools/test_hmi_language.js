@@ -54,11 +54,14 @@ async function test() {
     await redraw;
     assert.strictEqual(getLanguage(), 'zh-CN');
     assert.deepStrictEqual(drawn, ['取消本次']);
+    assert.strictEqual(t('cAnCeL rUn'), '取消本次');
+    assert.strictEqual(t('Cancel run · 42'), '取消本次 · 42');
 
     notify('KOREANISCH');
     await redraw;
     assert.strictEqual(getLanguage(), 'en');
     assert.deepStrictEqual(drawn, ['取消本次', 'Cancel run']);
+    assert.strictEqual(t('Cancel run · 42'), 'Cancel run · 42');
 
     notify('CHINESISCH_SIMPLE');
     await redraw;
